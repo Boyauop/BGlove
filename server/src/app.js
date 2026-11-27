@@ -11,5 +11,11 @@ const clientDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '.
 app.use(express.static(clientDist));
 app.get('*', (req, res, next) => { if (req.path.startsWith('/api')) return next(); return res.sendFile(path.join(clientDist, 'index.html')); });
 app.use((_req, res) => res.status(404).json({ success: false, message: 'Route not found', code: 'NOT_FOUND' }));
-app.use((error, _req, res, _next) => { console.error(error); res.status(500).json({ success: false, message: 'Something went wrong.', code: 'INTERNAL_ERROR' }); });
+app.use((error, _req, res, _next) => {
+  console.error(error);
+  if (error.status === 413 || error.type === 'entity.too.large') {
+    return res.status(413).json({ success: false, message: 'Photo files must be 8 MB or smaller.', code: 'FILE_TOO_LARGE' });
+  }
+  return res.status(500).json({ success: false, message: 'Something went wrong.', code: 'INTERNAL_ERROR' });
+});
 export default app;

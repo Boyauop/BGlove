@@ -71,6 +71,66 @@ test('translation provider empty responses return a clear API error', async (t) 
   }
 });
 
+test('profile photo upload validates images and uses configured cloud storage', async (t) => {
+  const baseUrl = await start(t);
+  const account = await register(baseUrl, 'Photo Upload Tester');
+  const headers = { Authorization: `Bearer ${account.body.data.token}`, 'Content-Type': 'image/png' };
+  const cloudinaryConfig = {
+    cloudName: env.cloudinaryCloudName,
+    apiKey: env.cloudinaryApiKey,
+    apiSecret: env.cloudinaryApiSecret
+  };
+  const originalFetch = globalThis.fetch;
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+  env.cloudinaryCloudName = 'test-cloud';
+  env.cloudinaryApiKey = 'test-key';
+  env.cloudinaryApiSecret = 'test-secret';
+  globalThis.fetch = (input, init) => {
+    if (String(input).includes('/image/upload')) {
+      return Promise.resolve(new Response(JSON.stringify({
+        secure_url: 'https://res.cloudinary.com/test-cloud/image/upload/profile.png',
+        public_id: 'bglove/profiles/test/profile',
+        bytes: png.length
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    }
+    if (String(input).includes('/image/destroy')) {
+      return Promise.resolve(new Response(JSON.stringify({ result: 'ok' }), { status: 200 }));
+    }
+    return originalFetch(input, init);
+  };
+
+  try {
+    const invalid = await fetch(`${baseUrl}/me/photos/upload`, {
+      method: 'POST',
+      headers,
+      body: Buffer.from('not an image')
+    });
+    assert.equal(invalid.status, 400);
+
+    const uploaded = await fetch(`${baseUrl}/me/photos/upload`, {
+      method: 'POST',
+      headers,
+      body: png
+    });
+    assert.equal(uploaded.status, 201);
+    const profile = (await uploaded.json()).data;
+    assert.equal(profile.photos.length, 1);
+    assert.equal(profile.photos[0].publicId, 'bglove/profiles/test/profile');
+
+    const removed = await fetch(`${baseUrl}/me/photos/${profile.photos[0].id}`, {
+      method: 'DELETE',
+      headers: { Authorization: headers.Authorization }
+    });
+    assert.equal(removed.status, 200);
+    assert.equal((await removed.json()).data.photos.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    env.cloudinaryCloudName = cloudinaryConfig.cloudName;
+    env.cloudinaryApiKey = cloudinaryConfig.apiKey;
+    env.cloudinaryApiSecret = cloudinaryConfig.apiSecret;
+  }
+});
+
 test('verification, translation provider boundary, and bank payments have real state', async (t) => {
   const baseUrl = await start(t);
   const account = await register(baseUrl, 'Upgrade Tester');
