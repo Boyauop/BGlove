@@ -10,11 +10,12 @@ This repository contains a runnable first slice:
 
 - React 19 + Vite client with landing, registration, login, discovery, matches, and safety views
 - Express REST API with Helmet, CORS, structured JSON errors, Zod validation, JWT sessions, and bcrypt password hashing
-- Protected `GET /api/me`, profile discovery, like, mutual-match, notification, and country endpoints
+- Protected account, profile, discovery, like, mutual-match, notification, settings, messaging, block, and report endpoints
+- Mutually authorized text conversations with real-time Socket.IO delivery, typing and call signaling hooks
 - Development seed profiles from multiple countries
 - Environment-based configuration and a focused password security test
 
-The current server uses an in-memory repository for local development. It is isolated in `server/src/store.js`; PostgreSQL and Prisma should replace that repository before production deployment. Messaging, media, AI, video, payments, moderation, and admin workflows are planned service boundaries, not claimed as complete functionality yet.
+The current server uses an in-memory repository for local development. It is isolated in `server/src/store.js`; PostgreSQL and Prisma should replace that repository before production deployment. Provider-backed media, push notifications, identity verification, payments, and a production moderation/admin workflow remain integration boundaries.
 
 ## Requirements
 
@@ -57,4 +58,4 @@ Passwords are hashed with bcrypt and never returned by API responses. The API re
 
 ## Next implementation phase
 
-Replace the in-memory store with Prisma migrations and PostgreSQL, then add photos, persistent conversations, block/report enforcement, provider-backed verification, admin authorization, and the configurable 7-day trial/$1 monthly subscription flow with tests for each boundary.
+Replace the in-memory store with Prisma migrations and PostgreSQL, then add secure provider-backed photo uploads, persistent conversations and call history, provider-backed verification, admin authorization, and the configurable 7-day trial/$1 monthly subscription flow with tests for each boundary.

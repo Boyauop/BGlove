@@ -7,7 +7,16 @@ const env = {
   jwtSecret: process.env.JWT_SECRET || 'development-only-change-me',
   demoMode: process.env.DEMO_MODE === 'true',
   trialDays: Number(process.env.TRIAL_DAYS || 7),
-  subscriptionPrice: Number(process.env.SUBSCRIPTION_PRICE_USD || 1)
+  subscriptionPrice: Number(process.env.SUBSCRIPTION_PRICE_USD || 1),
+  supportPhone: process.env.SUPPORT_PHONE || '+2519340166865',
+  translationProviderUrl: process.env.TRANSLATION_PROVIDER_URL || '',
+  translationApiKey: process.env.TRANSLATION_API_KEY || '',
+  paypalClientId: process.env.PAYPAL_CLIENT_ID || '',
+  paypalClientSecret: process.env.PAYPAL_CLIENT_SECRET || '',
+  telebirrAppId: process.env.TELEBIRR_APP_ID || '',
+  telebirrAppKey: process.env.TELEBIRR_APP_KEY || '',
+  cardGatewaySecret: process.env.CARD_GATEWAY_SECRET || '',
+  cardGatewayWebhookSecret: process.env.CARD_GATEWAY_WEBHOOK_SECRET || ''
 };
 
 if (env.nodeEnv === 'production' && env.jwtSecret === 'development-only-change-me') {

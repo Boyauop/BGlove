@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import env from './config/env.js';
 import router from './routes.js';
 
-const app = express(); app.use(helmet()); app.use(cors({ origin: env.clientUrl })); app.use(express.json({ limit: '100kb' })); app.use('/api', router);
+const app = express(); app.use(helmet()); app.use(cors({ origin: env.clientUrl })); app.use(express.json({ limit: '2mb' })); app.use('/api', router);
 const clientDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../client/dist');
 app.use(express.static(clientDist));
 app.get('*', (req, res, next) => { if (req.path.startsWith('/api')) return next(); return res.sendFile(path.join(clientDist, 'index.html')); });

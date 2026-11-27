@@ -32,11 +32,19 @@ const messages = new Map();
 const settings = new Map();
 const calls = new Map();
 const passwordResetTokens = new Map();
+const verificationRequests = new Map();
+const payments = new Map();
+const subscriptions = new Map();
+const callHistory = new Map();
+const supportRequests = new Map();
+const auditLog = [];
 const ageFromDate = (dateOfBirth) => { const today = new Date(); const birthDate = new Date(dateOfBirth); let age = today.getFullYear() - birthDate.getFullYear(); const birthdayNotPassed = today < new Date(today.getFullYear(), birthDate.getMonth(), birthDate.getDate()); return birthdayNotPassed ? age - 1 : age; };
 const profileCompletion = (user) => { const fields = [user.firstName, user.dateOfBirth, user.country, user.city, user.relationshipGoal, user.interests?.length, user.bio]; return Math.round((fields.filter(Boolean).length / fields.length) * 100); };
 const publicUser = (user, viewer) => ({
   id: user.id, bgloveId: user.bgloveId, firstName: user.firstName, displayName: user.displayName || user.firstName,
-  age: ageFromDate(user.dateOfBirth), gender: user.gender, city: user.city, country: user.country,
+  age: ageFromDate(user.dateOfBirth), gender: user.gender,
+  city: user.locationVisibility === 'hidden' ? null : user.locationVisibility === 'country' ? null : user.city,
+  country: user.locationVisibility === 'hidden' ? null : user.country,
   relationshipStatus: user.relationshipStatus, relationshipGoal: user.relationshipGoal, education: user.education,
   occupation: user.occupation, height: user.height, bodyType: user.bodyType, children: user.children,
   smoking: user.smoking, drinking: user.drinking, languages: user.languages || [], interests: user.interests || [],
@@ -49,8 +57,8 @@ const addNotification = (userId, type, message) => { const list = notifications.
 for (const [name, city, country, goal, interests, bio] of demoProfiles) { const id = randomUUID(); users.set(id, { id, bgloveId: `BG-${id.slice(0, 8).toUpperCase()}`, firstName: name, lastName: '', email: `${name.toLowerCase()}@demo.bglove.test`, passwordHash: bcrypt.hashSync('DemoPass123!', 10), dateOfBirth: '1994-06-15', gender: 'Prefer not to say', city, country, relationshipGoal: goal, interests: interests.split(', '), languages: ['English'], preferredAgeMin: 22, preferredAgeMax: 38, values: ['Kindness', 'Family', 'Growth'], photos: [], bio, verified: true, createdAt: new Date().toISOString() }); notifications.set(id, []); }
 
 export const store = {
-  countries, interestCategories, users, likes, matches, notifications, blocks, reports, conversations, messages, settings, calls, passwordResetTokens, recommendationFeedback: [], matchingConfig: structuredClone(defaultMatchingConfig), publicUser, addNotification,
-  async createUser(input) { const id = randomUUID(); const user = { id, bgloveId: `BG-${id.slice(0, 8).toUpperCase()}`, ...input, languages: [], interests: [], hobbies: [], personality: [], preferredCountries: [], photos: [], passwordHash: await bcrypt.hash(input.password, 12), verified: false, createdAt: new Date().toISOString() }; delete user.password; users.set(user.id, user); notifications.set(user.id, []); return user; },
+  countries, interestCategories, users, likes, matches, notifications, blocks, reports, conversations, messages, settings, calls, passwordResetTokens, verificationRequests, payments, subscriptions, callHistory, supportRequests, auditLog, recommendationFeedback: [], matchingConfig: structuredClone(defaultMatchingConfig), publicUser, addNotification,
+  async createUser(input) { const id = randomUUID(); const user = { id, bgloveId: `BG-${id.slice(0, 8).toUpperCase()}`, ...input, languages: [], interests: [], hobbies: [], personality: [], preferredCountries: [], photos: [], passwordHash: await bcrypt.hash(input.password, 12), role: 'USER', verified: false, createdAt: new Date().toISOString() }; delete user.password; users.set(user.id, user); notifications.set(user.id, []); return user; },
   async verifyPassword(user, password) { return bcrypt.compare(password, user.passwordHash); },
   getUserByEmail(email) { return [...users.values()].find((user) => user.email.toLowerCase() === email.toLowerCase()); },
   getDiscovery(currentUserId, filters = {}) { const current = users.get(currentUserId); return [...users.values()].filter((user) => user.id !== currentUserId && user.country !== current?.country).filter((user) => !filters.country || user.country === filters.country).filter((user) => !filters.gender || filters.gender === 'all' || user.gender === filters.gender).filter((user) => !filters.relationshipGoal || user.relationshipGoal === filters.relationshipGoal).filter((user) => !filters.language || (user.languages || []).includes(filters.language)).filter((user) => filters.online !== 'true' || user.online === true).filter((user) => filters.hasPhotos !== 'true' || user.photos?.length).filter((user) => !filters.minAge || ageFromDate(user.dateOfBirth) >= Number(filters.minAge)).filter((user) => !filters.maxAge || ageFromDate(user.dateOfBirth) <= Number(filters.maxAge)).map((user) => publicUser(user, current)); },

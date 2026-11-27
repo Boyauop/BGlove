@@ -65,10 +65,13 @@ export function attachPresence(io) {
     	if (store.blocks.get(`${socket.userId}:${recipientId}`) || store.blocks.get(`${recipientId}:${socket.userId}`)) return socket.emit('call:unavailable', { callId });
     	const recipientSession = sessions.get(recipientId);
     	if (!recipientSession?.size) return socket.emit('call:unavailable', { callId });
+    	 store.callHistory.set(callId, { id: callId, callerId: socket.userId, recipientId, kind, status: 'RINGING', startedAt: new Date().toISOString(), endedAt: null });
     	io.to([...recipientSession.keys()].map((socketId) => socketId)).emit('call:offer', { callId, kind, sdp, callerId: socket.userId });
     });
 
     socket.on('call:answer', ({ callerId, callId, sdp }) => {
+      const call = store.callHistory.get(callId);
+      if (call) call.status = 'CONNECTED';
     	const callerSessions = sessions.get(callerId);
     	if (callerSessions?.size) io.to([...callerSessions.keys()].map((socketId) => socketId)).emit('call:answer', { callId, sdp, answeredBy: socket.userId });
     });
@@ -79,11 +82,15 @@ export function attachPresence(io) {
     });
 
     socket.on('call:reject', ({ callerId, callId }) => {
+    	 const call = store.callHistory.get(callId);
+    	 if (call) { call.status = 'REJECTED'; call.endedAt = new Date().toISOString(); }
     	const callerSessions = sessions.get(callerId);
     	if (callerSessions?.size) io.to([...callerSessions.keys()].map((socketId) => socketId)).emit('call:reject', { callId, rejectedBy: socket.userId });
     });
 
     socket.on('call:end', ({ recipientId, callId }) => {
+      const call = store.callHistory.get(callId);
+      if (call) { call.status = call.status === 'CONNECTED' ? 'ENDED' : call.status; call.endedAt = new Date().toISOString(); }
     	const recipientSessions = sessions.get(recipientId);
     	if (recipientSessions?.size) io.to([...recipientSessions.keys()].map((socketId) => socketId)).emit('call:end', { callId, endedBy: socket.userId });
     });

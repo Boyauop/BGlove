@@ -102,7 +102,16 @@ export function isEligible(viewer, candidate, filters = {}) {
   return true;
 }
 
-export function recommendationFor(viewer, candidate, config = defaultMatchingConfig) {
+export function recommendationFor(viewer, candidate, config = defaultMatchingConfig, feedback = []) {
   const score = compatibilityScore(viewer, candidate, config);
-  return { userId: candidate.id, compatibilityScore: score.score, components: score.components, reasons: score.reasons, profile: candidate };
+  const positiveSignals = feedback.filter((item) => item.userId === viewer.id && ['LIKE', 'MATCH', 'FAVORITE', 'MESSAGE'].includes(item.action));
+  const negativeSignals = feedback.filter((item) => item.userId === viewer.id && ['PASS', 'BLOCK', 'REPORT'].includes(item.action));
+  let learningAdjustment = 0;
+  for (const signal of positiveSignals) {
+  	const prior = signal.candidateProfile;
+  	if (prior) learningAdjustment += prior.interests?.filter((value) => candidate.interests?.some((other) => normalized(value) === normalized(other))).length ? 2 : 0;
+  }
+  learningAdjustment -= negativeSignals.filter((signal) => signal.candidateId === candidate.id).length * 100;
+  const compatibilityScoreValue = Math.max(0, Math.min(100, score.score + learningAdjustment));
+  return { userId: candidate.id, compatibilityScore: compatibilityScoreValue, components: score.components, reasons: score.reasons, profile: candidate, learningApplied: learningAdjustment !== 0 };
 }
