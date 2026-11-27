@@ -21,7 +21,17 @@ const demoProfiles = [
   ['Maya', 'Toronto', 'CA', 'Long-term relationship', 'Books, volunteering, travel', 'Looking for someone kind, grounded, and excited to build something real across cultures.'],
   ['Samuel', 'London', 'GB', 'Serious relationship', 'Running, cinema, family', 'I value honest conversations, a little adventure, and showing up consistently.']
 ];
-const users = new Map(); const likes = new Map(); const matches = new Map(); const notifications = new Map();
+const users = new Map();
+const likes = new Map();
+const matches = new Map();
+const notifications = new Map();
+const blocks = new Map();
+const reports = new Map();
+const conversations = new Map();
+const messages = new Map();
+const settings = new Map();
+const calls = new Map();
+const passwordResetTokens = new Map();
 const ageFromDate = (dateOfBirth) => { const today = new Date(); const birthDate = new Date(dateOfBirth); let age = today.getFullYear() - birthDate.getFullYear(); const birthdayNotPassed = today < new Date(today.getFullYear(), birthDate.getMonth(), birthDate.getDate()); return birthdayNotPassed ? age - 1 : age; };
 const profileCompletion = (user) => { const fields = [user.firstName, user.dateOfBirth, user.country, user.city, user.relationshipGoal, user.interests?.length, user.bio]; return Math.round((fields.filter(Boolean).length / fields.length) * 100); };
 const publicUser = (user, viewer) => ({
@@ -39,7 +49,7 @@ const addNotification = (userId, type, message) => { const list = notifications.
 for (const [name, city, country, goal, interests, bio] of demoProfiles) { const id = randomUUID(); users.set(id, { id, bgloveId: `BG-${id.slice(0, 8).toUpperCase()}`, firstName: name, lastName: '', email: `${name.toLowerCase()}@demo.bglove.test`, passwordHash: bcrypt.hashSync('DemoPass123!', 10), dateOfBirth: '1994-06-15', gender: 'Prefer not to say', city, country, relationshipGoal: goal, interests: interests.split(', '), languages: ['English'], preferredAgeMin: 22, preferredAgeMax: 38, values: ['Kindness', 'Family', 'Growth'], photos: [], bio, verified: true, createdAt: new Date().toISOString() }); notifications.set(id, []); }
 
 export const store = {
-  countries, interestCategories, users, likes, matches, notifications, recommendationFeedback: [], matchingConfig: structuredClone(defaultMatchingConfig), publicUser, addNotification,
+  countries, interestCategories, users, likes, matches, notifications, blocks, reports, conversations, messages, settings, calls, passwordResetTokens, recommendationFeedback: [], matchingConfig: structuredClone(defaultMatchingConfig), publicUser, addNotification,
   async createUser(input) { const id = randomUUID(); const user = { id, bgloveId: `BG-${id.slice(0, 8).toUpperCase()}`, ...input, languages: [], interests: [], hobbies: [], personality: [], preferredCountries: [], photos: [], passwordHash: await bcrypt.hash(input.password, 12), verified: false, createdAt: new Date().toISOString() }; delete user.password; users.set(user.id, user); notifications.set(user.id, []); return user; },
   async verifyPassword(user, password) { return bcrypt.compare(password, user.passwordHash); },
   getUserByEmail(email) { return [...users.values()].find((user) => user.email.toLowerCase() === email.toLowerCase()); },

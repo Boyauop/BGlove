@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import env from './config/env.js';
 import { requireAuth } from './middleware/auth.js';
@@ -8,6 +9,7 @@ import { rateLimit } from './middleware/rateLimit.js';
 import { store } from './store.js';
 import { getCountry, listCities, listCountries, searchLocations } from './locations.js';
 import { isEligible, recommendationFor } from './matching.js';
+import { emitRealtime } from './presence.js';
 
 const router = Router();
 const credentials = z.object({ email: z.string().email(), password: z.string().min(8) });
@@ -28,6 +30,32 @@ router.get('/locations/search', (req, res) => res.json({ success: true, data: se
 router.get('/interests', (_req, res) => res.json({ success: true, data: store.interestCategories }));
 router.post('/auth/register', authRateLimit, async (req, res) => { const parsed = registration.safeParse(req.body); if (!parsed.success) return res.status(400).json({ success: false, message: 'Please complete all required fields and confirm you are 18 or older.', code: 'VALIDATION_ERROR' }); if (!getCountry(parsed.data.country)) return res.status(400).json({ success: false, message: 'Select a valid country.', code: 'INVALID_COUNTRY' }); if (new Date(parsed.data.dateOfBirth) > new Date(new Date().setFullYear(new Date().getFullYear() - 18))) return res.status(400).json({ success: false, message: 'BGLove is for adults aged 18 and over.', code: 'AGE_REQUIREMENT' }); if (store.getUserByEmail(parsed.data.email)) return res.status(409).json({ success: false, message: 'An account with this email already exists.', code: 'EMAIL_EXISTS' }); const user = await store.createUser(parsed.data); res.status(201).json({ success: true, data: { user: responseUser(user), token: tokenFor(user) } }); });
 router.post('/auth/login', authRateLimit, async (req, res) => { const parsed = credentials.safeParse(req.body); if (!parsed.success) return res.status(400).json({ success: false, message: 'Enter a valid email and password.', code: 'VALIDATION_ERROR' }); const user = store.getUserByEmail(parsed.data.email); if (!user || !(await store.verifyPassword(user, parsed.data.password))) return res.status(401).json({ success: false, message: 'Email or password is incorrect.', code: 'INVALID_CREDENTIALS' }); res.json({ success: true, data: { user: responseUser(user), token: tokenFor(user) } }); });
+router.post('/auth/forgot-password', authRateLimit, (req, res) => {
+	const parsed = z.object({ email: z.string().email() }).safeParse(req.body);
+	if (!parsed.success) return res.status(400).json({ success: false, message: 'Enter a valid email.', code: 'VALIDATION_ERROR' });
+	const user = store.getUserByEmail(parsed.data.email);
+	if (user) {
+		const token = randomUUID();
+		store.passwordResetTokens.set(token, { userId: user.id, expiresAt: Date.now() + 60 * 60 * 1000 });
+		store.addNotification(user.id, 'security', 'A password reset was requested for your account.');
+	}
+	res.json({ success: true, message: 'If the account exists, password reset instructions have been prepared.' });
+});
+router.post('/auth/reset-password', authRateLimit, async (req, res) => {
+	const parsed = z.object({ token: z.string().min(1), password: z.string().min(8).max(128) }).safeParse(req.body);
+	if (!parsed.success) return res.status(400).json({ success: false, message: 'Reset token and a secure password are required.', code: 'VALIDATION_ERROR' });
+	const reset = store.passwordResetTokens.get(parsed.data.token);
+	if (!reset || reset.expiresAt < Date.now()) {
+		store.passwordResetTokens.delete(parsed.data.token);
+		return res.status(400).json({ success: false, message: 'The reset token is invalid or expired.', code: 'INVALID_RESET_TOKEN' });
+	}
+	const user = store.users.get(reset.userId);
+	if (!user) return res.status(400).json({ success: false, message: 'The reset token is invalid.', code: 'INVALID_RESET_TOKEN' });
+	user.passwordHash = await bcrypt.hash(parsed.data.password, 12);
+	store.passwordResetTokens.delete(parsed.data.token);
+	store.addNotification(user.id, 'security', 'Your password was changed.');
+	res.json({ success: true, message: 'Password updated successfully.' });
+});
 router.get('/me', requireAuth, (req, res) => res.json({ success: true, data: responseUser(req.user) }));
 router.patch('/me', requireAuth, (req, res) => { const parsed = profileUpdate.safeParse(req.body); if (!parsed.success) return res.status(400).json({ success: false, message: 'Profile changes are invalid.', code: 'VALIDATION_ERROR' }); Object.assign(req.user, parsed.data); res.json({ success: true, data: responseUser(req.user) }); });
 router.post('/me/photos', requireAuth, (req, res) => { const parsed = photoInput.safeParse(req.body); if (!parsed.success) return res.status(400).json({ success: false, message: 'Photo URL is invalid.', code: 'VALIDATION_ERROR' }); const photo = { id: randomUUID(), ...parsed.data, position: req.user.photos.length, isPrimary: req.user.photos.length === 0, createdAt: new Date().toISOString() }; req.user.photos.push(photo); res.status(201).json({ success: true, data: responseUser(req.user) }); });
@@ -38,7 +66,7 @@ router.get('/ai/recommendations', requireAuth, (req, res) => {
 	const page = Math.max(1, Number(req.query.page) || 1); const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
 	const filters = { country: req.query.country, city: req.query.city, goal: req.query.goal, language: req.query.language, minAge: req.query.ageMin, maxAge: req.query.ageMax, online: req.query.online, verified: req.query.verified, hasPhotos: req.query.hasPhotos };
 	const feedback = new Set(store.recommendationFeedback.filter((item) => item.userId === req.user.id && ['PASS', 'BLOCK', 'REPORT'].includes(item.action)).map((item) => item.candidateId));
-	const candidates = [...store.users.values()].filter((candidate) => !feedback.has(candidate.id)).filter((candidate) => isEligible(req.user, candidate, filters));
+	const candidates = [...store.users.values()].filter((candidate) => !feedback.has(candidate.id)).filter((candidate) => !store.blocks.get(`${req.user.id}:${candidate.id}`) && !store.blocks.get(`${candidate.id}:${req.user.id}`)).filter((candidate) => isEligible(req.user, candidate, filters));
 	const recommendations = candidates.map((candidate) => recommendationFor(req.user, candidate, store.matchingConfig)).sort((left, right) => right.compatibilityScore - left.compatibilityScore);
 	const start = (page - 1) * limit;
 	res.json({ success: true, data: recommendations.slice(start, start + limit).map((item) => ({ ...item, profile: store.publicUser(store.users.get(item.userId), req.user) })), meta: { page, limit, total: recommendations.length, weights: store.matchingConfig.weights } });
@@ -46,7 +74,121 @@ router.get('/ai/recommendations', requireAuth, (req, res) => {
 router.get('/ai/config', requireAuth, (req, res) => res.json({ success: true, data: store.matchingConfig }));
 router.patch('/ai/config', requireAuth, (req, res) => { if (req.user.role !== 'ADMIN') return res.status(403).json({ success: false, message: 'Administrator access required.', code: 'FORBIDDEN' }); const parsed = matchingConfigInput.safeParse(req.body); if (!parsed.success) return res.status(400).json({ success: false, message: 'Matching configuration is invalid.', code: 'VALIDATION_ERROR' }); if (parsed.data.weights) { const weights = { ...store.matchingConfig.weights, ...parsed.data.weights }; const total = Object.values(weights).reduce((sum, value) => sum + value, 0); if (!total) return res.status(400).json({ success: false, message: 'At least one matching weight is required.', code: 'VALIDATION_ERROR' }); store.matchingConfig.weights = Object.fromEntries(Object.entries(weights).map(([key, value]) => [key, value / total])); } if (parsed.data.semanticEnabled !== undefined) store.matchingConfig.semanticEnabled = parsed.data.semanticEnabled; res.json({ success: true, data: store.matchingConfig }); });
 router.post('/ai/feedback', requireAuth, interactionRateLimit, (req, res) => { const parsed = feedbackInput.safeParse(req.body); if (!parsed.success || !store.users.has(parsed.data.candidateId) || parsed.data.candidateId === req.user.id) return res.status(400).json({ success: false, message: 'Recommendation feedback is invalid.', code: 'VALIDATION_ERROR' }); const feedback = { id: randomUUID(), userId: req.user.id, ...parsed.data, createdAt: new Date().toISOString() }; store.recommendationFeedback.push(feedback); res.status(201).json({ success: true, data: { recorded: true } }); });
-router.post('/likes', requireAuth, interactionRateLimit, (req, res) => { const target = store.users.get(req.body.userId); if (!target || target.id === req.user.id) return res.status(404).json({ success: false, message: 'Profile not found.', code: 'NOT_FOUND' }); store.likes.set(`${req.user.id}:${target.id}`, { from: req.user.id, to: target.id, createdAt: new Date().toISOString() }); const mutual = store.likes.has(`${target.id}:${req.user.id}`); if (mutual) { const match = { id: `${req.user.id}:${target.id}`, userIds: [req.user.id, target.id], createdAt: new Date().toISOString(), status: 'active' }; store.matches.set(match.id, match); store.addNotification(req.user.id, 'match', `You matched with ${target.firstName}.`); store.addNotification(target.id, 'match', `You matched with ${req.user.firstName}.`); } res.status(201).json({ success: true, data: { liked: true, matched: mutual } }); });
+router.post('/likes', requireAuth, interactionRateLimit, (req, res) => {
+	const target = store.users.get(req.body.userId);
+	if (!target || target.id === req.user.id) return res.status(404).json({ success: false, message: 'Profile not found.', code: 'NOT_FOUND' });
+	if (store.blocks.get(`${req.user.id}:${target.id}`) || store.blocks.get(`${target.id}:${req.user.id}`)) return res.status(403).json({ success: false, message: 'This profile is blocked.', code: 'BLOCKED' });
+	if (store.likes.has(`${req.user.id}:${target.id}`)) return res.status(409).json({ success: false, message: 'You already liked this profile.', code: 'DUPLICATE_LIKE' });
+	store.likes.set(`${req.user.id}:${target.id}`, { from: req.user.id, to: target.id, createdAt: new Date().toISOString() });
+	const mutual = store.likes.has(`${target.id}:${req.user.id}`);
+	if (mutual) {
+		const [firstId, secondId] = [req.user.id, target.id].sort();
+		const matchId = `${firstId}:${secondId}`;
+		if (!store.matches.has(matchId)) {
+			const match = { id: matchId, userIds: [firstId, secondId], createdAt: new Date().toISOString(), status: 'active' };
+			store.matches.set(matchId, match);
+			store.conversations.set(matchId, { id: matchId, userIds: [firstId, secondId], createdAt: new Date().toISOString() });
+			store.messages.set(matchId, []);
+			store.addNotification(req.user.id, 'match', `You matched with ${target.firstName}.`);
+			store.addNotification(target.id, 'match', `You matched with ${req.user.firstName}.`);
+		}
+	}
+	res.status(201).json({ success: true, data: { liked: true, matched: mutual } });
+});
 router.get('/matches', requireAuth, (req, res) => { const data = [...store.matches.values()].filter((match) => match.userIds.includes(req.user.id)).map((match) => ({ ...match, users: match.userIds.filter((id) => id !== req.user.id).map((id) => responseUser(store.users.get(id))) })); res.json({ success: true, data }); });
 router.get('/notifications', requireAuth, (req, res) => res.json({ success: true, data: store.notifications.get(req.user.id) || [] }));
+router.patch('/notifications/read', requireAuth, (req, res) => {
+	for (const item of store.notifications.get(req.user.id) || []) item.read = true;
+	res.json({ success: true, data: store.notifications.get(req.user.id) || [] });
+});
+
+const blockInput = z.object({ userId: z.string().min(1) }).strict();
+router.post('/blocks', requireAuth, (req, res) => {
+	const parsed = blockInput.safeParse(req.body);
+	const target = parsed.success ? store.users.get(parsed.data.userId) : null;
+	if (!target || target.id === req.user.id) return res.status(400).json({ success: false, message: 'Valid profile required.', code: 'VALIDATION_ERROR' });
+	store.blocks.set(`${req.user.id}:${target.id}`, { blockerId: req.user.id, blockedId: target.id, createdAt: new Date().toISOString() });
+	store.addNotification(req.user.id, 'security', `You blocked ${target.firstName}.`);
+	res.status(201).json({ success: true, data: { blocked: true } });
+});
+router.delete('/blocks/:userId', requireAuth, (req, res) => {
+	store.blocks.delete(`${req.user.id}:${req.params.userId}`);
+	res.json({ success: true, data: { blocked: false } });
+});
+
+const reportInput = z.object({ userId: z.string().min(1), category: z.enum(['spam', 'harassment', 'inappropriate-content', 'impersonation', 'scam', 'other']), details: z.string().trim().max(1000).optional() }).strict();
+router.post('/reports', requireAuth, interactionRateLimit, (req, res) => {
+	const parsed = reportInput.safeParse(req.body);
+	const target = parsed.success ? store.users.get(parsed.data.userId) : null;
+	if (!target || target.id === req.user.id) return res.status(400).json({ success: false, message: 'Valid profile and report category required.', code: 'VALIDATION_ERROR' });
+	const report = { id: randomUUID(), reporterId: req.user.id, subjectId: target.id, ...parsed.data, status: 'OPEN', createdAt: new Date().toISOString() };
+	store.reports.set(report.id, report);
+	res.status(201).json({ success: true, data: { reported: true } });
+});
+
+router.get('/conversations', requireAuth, (req, res) => {
+	const data = [...store.conversations.values()].filter((conversation) => conversation.userIds.includes(req.user.id)).map((conversation) => {
+		const otherId = conversation.userIds.find((id) => id !== req.user.id);
+		const list = store.messages.get(conversation.id) || [];
+		return { id: conversation.id, user: responseUser(store.users.get(otherId)), lastMessage: list.at(-1) || null, unreadCount: list.filter((message) => message.senderId !== req.user.id && !message.readAt).length };
+	});
+	res.json({ success: true, data });
+});
+
+const messageInput = z.object({ conversationId: z.string().min(1).optional(), recipientId: z.string().min(1).optional(), body: z.string().trim().min(1).max(4000), kind: z.enum(['text', 'image', 'voice']).default('text') }).strict();
+router.get('/messages', requireAuth, (req, res) => {
+	const conversationId = req.query.conversationId;
+	const conversation = conversationId ? store.conversations.get(conversationId) : null;
+	if (!conversation || !conversation.userIds.includes(req.user.id)) return res.status(404).json({ success: false, message: 'Conversation not found.', code: 'NOT_FOUND' });
+	res.json({ success: true, data: store.messages.get(conversationId) || [] });
+});
+router.post('/messages', requireAuth, interactionRateLimit, (req, res) => {
+	const parsed = messageInput.safeParse(req.body);
+	if (!parsed.success) return res.status(400).json({ success: false, message: 'Message is invalid.', code: 'VALIDATION_ERROR' });
+	let conversationId = parsed.data.conversationId;
+	if (!conversationId && parsed.data.recipientId) {
+		const [firstId, secondId] = [req.user.id, parsed.data.recipientId].sort();
+		conversationId = `${firstId}:${secondId}`;
+	}
+	const conversation = store.conversations.get(conversationId);
+	if (!conversation || !conversation.userIds.includes(req.user.id)) return res.status(403).json({ success: false, message: 'Messaging is only available in an authorized conversation.', code: 'FORBIDDEN' });
+	const recipientId = conversation.userIds.find((id) => id !== req.user.id);
+	if (store.blocks.get(`${recipientId}:${req.user.id}`) || store.blocks.get(`${req.user.id}:${recipientId}`)) return res.status(403).json({ success: false, message: 'Messaging is unavailable for blocked users.', code: 'BLOCKED' });
+	const message = { id: randomUUID(), conversationId, senderId: req.user.id, recipientId, body: parsed.data.body, kind: parsed.data.kind, createdAt: new Date().toISOString(), deliveredAt: new Date().toISOString(), readAt: null };
+	const list = store.messages.get(conversationId) || [];
+	list.push(message);
+	store.messages.set(conversationId, list);
+	store.addNotification(recipientId, 'message', `${req.user.firstName} sent you a message.`);
+	emitRealtime(recipientId, 'message:new', message);
+	res.status(201).json({ success: true, data: message });
+});
+router.patch('/messages/read', requireAuth, (req, res) => {
+	const conversation = store.conversations.get(req.body.conversationId);
+	if (!conversation || !conversation.userIds.includes(req.user.id)) return res.status(404).json({ success: false, message: 'Conversation not found.', code: 'NOT_FOUND' });
+	const now = new Date().toISOString();
+	for (const message of store.messages.get(conversation.id) || []) if (message.senderId !== req.user.id && !message.readAt) message.readAt = now;
+	res.json({ success: true, data: { read: true } });
+});
+
+const settingsInput = z.object({ showLive: z.boolean().optional(), showLastActive: z.boolean().optional(), readReceipts: z.boolean().optional(), matchNotifications: z.boolean().optional(), messageNotifications: z.boolean().optional() }).strict();
+router.get('/settings', requireAuth, (req, res) => res.json({ success: true, data: store.settings.get(req.user.id) || { showLive: true, showLastActive: true, readReceipts: true, matchNotifications: true, messageNotifications: true } }));
+router.patch('/settings', requireAuth, (req, res) => {
+	const parsed = settingsInput.safeParse(req.body);
+	if (!parsed.success) return res.status(400).json({ success: false, message: 'Settings are invalid.', code: 'VALIDATION_ERROR' });
+	const current = store.settings.get(req.user.id) || { showLive: true, showLastActive: true, readReceipts: true, matchNotifications: true, messageNotifications: true };
+	const updated = { ...current, ...parsed.data };
+	store.settings.set(req.user.id, updated);
+	res.json({ success: true, data: updated });
+});
+router.delete('/me', requireAuth, (req, res) => {
+	const userId = req.user.id;
+	store.users.delete(userId);
+	store.notifications.delete(userId);
+	store.settings.delete(userId);
+	for (const [key, like] of store.likes) if (like.from === userId || like.to === userId) store.likes.delete(key);
+	for (const [key, match] of store.matches) if (match.userIds.includes(userId)) store.matches.delete(key);
+	for (const [key, conversation] of store.conversations) if (conversation.userIds.includes(userId)) store.conversations.delete(key);
+	for (const [key, list] of store.messages) if (key.includes(userId)) store.messages.delete(key);
+	res.json({ success: true, data: { deleted: true } });
+});
 export default router;
