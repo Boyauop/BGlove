@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
@@ -14,12 +14,22 @@ import { profileSuggestions, introductionSuggestions } from './services/profileA
 import { analyzeScamRisk } from './services/riskSignals.js';
 import { translateText } from './services/translation.js';
 import { initiateProviderPayment, createProviderReference } from './services/payment.js';
+import { deleteProfileImage, isCloudinaryConfigured, uploadProfileImage } from './services/cloudinary.js';
 
 const router = Router();
 const credentials = z.object({ email: z.string().email(), password: z.string().min(8) });
 const registration = credentials.extend({ firstName: z.string().trim().min(2).max(40), dateOfBirth: z.string(), country: z.string().length(2), city: z.string().trim().min(2).max(80), relationshipGoal: z.string().min(2), confirmAdult: z.literal(true) });
 const profileUpdate = z.object({ bio: z.string().trim().max(600).optional(), displayName: z.string().trim().min(2).max(60).optional(), city: z.string().trim().min(2).max(80).optional(), locationVisibility: z.enum(['exact', 'country', 'hidden']).optional(), relationshipGoal: z.string().min(2).max(80).optional(), relationshipStatus: z.string().max(40).optional(), education: z.string().max(100).optional(), occupation: z.string().max(100).optional(), height: z.string().max(20).optional(), bodyType: z.string().max(40).optional(), children: z.string().max(40).optional(), smoking: z.string().max(40).optional(), drinking: z.string().max(40).optional(), interests: z.array(z.string().trim().min(1).max(40)).max(30).optional(), hobbies: z.array(z.string().trim().min(1).max(40)).max(30).optional(), personality: z.array(z.string().trim().min(1).max(40)).max(20).optional(), values: z.array(z.string().trim().min(1).max(40)).max(20).optional(), languages: z.array(z.string().trim().min(1).max(40)).max(10).optional(), idealPartner: z.string().max(600).optional(), preferredAgeMin: z.number().int().min(18).max(100).optional(), preferredAgeMax: z.number().int().min(18).max(100).optional(), preferredGender: z.string().max(30).optional(), preferredCountries: z.array(z.string().length(2)).max(100).optional(), distance: z.string().max(30).optional() }).strict();
 const photoInput = z.object({ url: z.string().url().max(2000), privacy: z.enum(['public', 'private']).default('public') });
+const acceptedPhotoTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const photoUploadBody = express.raw({ type: (req) => acceptedPhotoTypes.has(req.headers['content-type']), limit: '8mb' });
+const isValidImage = (buffer, contentType) => {
+	if (!Buffer.isBuffer(buffer)) return false;
+	if (contentType === 'image/jpeg') return buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+	if (contentType === 'image/png') return buffer.length > 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+	if (contentType === 'image/webp') return buffer.length > 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP';
+	return false;
+};
 const tokenFor = (user) => jwt.sign({ userId: user.id }, env.jwtSecret, { expiresIn: '7d' }); const responseUser = (user) => store.publicUser(user);
 const authRateLimit = rateLimit({ windowMs: 60_000, max: 10, message: 'Too many authentication attempts. Please wait a minute.' });
 const interactionRateLimit = rateLimit({ windowMs: 60_000, max: 30 });
@@ -62,8 +72,51 @@ router.post('/auth/reset-password', authRateLimit, async (req, res) => {
 });
 router.get('/me', requireAuth, (req, res) => res.json({ success: true, data: { ...responseUser(req.user), role: req.user.role } }));
 router.patch('/me', requireAuth, (req, res) => { const parsed = profileUpdate.safeParse(req.body); if (!parsed.success) return res.status(400).json({ success: false, message: 'Profile changes are invalid.', code: 'VALIDATION_ERROR' }); Object.assign(req.user, parsed.data); res.json({ success: true, data: responseUser(req.user) }); });
+router.post('/me/photos/upload', requireAuth, photoUploadBody, async (req, res) => {
+	const contentType = req.headers['content-type'];
+	if (!acceptedPhotoTypes.has(contentType) || !isValidImage(req.body, contentType)) {
+		return res.status(400).json({ success: false, message: 'Choose a valid JPEG, PNG, or WebP image.', code: 'INVALID_IMAGE' });
+	}
+	if ((req.user.photos || []).length >= 6) {
+		return res.status(400).json({ success: false, message: 'You can add up to 6 profile photos.', code: 'PHOTO_LIMIT_REACHED' });
+	}
+	if (!isCloudinaryConfigured()) {
+		return res.status(503).json({ success: false, message: 'Photo uploads are not available yet. Cloudinary storage must be configured by the site owner.', code: 'PHOTO_STORAGE_UNAVAILABLE' });
+	}
+	try {
+		const uploaded = await uploadProfileImage(req.user.id, req.body, contentType);
+		const photo = {
+			id: randomUUID(),
+			url: uploaded.url,
+			publicId: uploaded.publicId,
+			privacy: 'public',
+			position: req.user.photos.length,
+			isPrimary: req.user.photos.length === 0,
+			createdAt: new Date().toISOString()
+		};
+		req.user.photos.push(photo);
+		return res.status(201).json({ success: true, data: responseUser(req.user) });
+	} catch (error) {
+		console.error('Profile photo upload failed:', error);
+		return res.status(502).json({ success: false, message: 'The photo could not be uploaded. Please try again.', code: 'PHOTO_UPLOAD_FAILED' });
+	}
+});
 router.post('/me/photos', requireAuth, (req, res) => { const parsed = photoInput.safeParse(req.body); if (!parsed.success) return res.status(400).json({ success: false, message: 'Photo URL is invalid.', code: 'VALIDATION_ERROR' }); const photo = { id: randomUUID(), ...parsed.data, position: req.user.photos.length, isPrimary: req.user.photos.length === 0, createdAt: new Date().toISOString() }; req.user.photos.push(photo); res.status(201).json({ success: true, data: responseUser(req.user) }); });
-router.delete('/me/photos/:id', requireAuth, (req, res) => { const remaining = req.user.photos.filter((photo) => photo.id !== req.params.id); if (remaining.length === req.user.photos.length) return res.status(404).json({ success: false, message: 'Photo not found.', code: 'NOT_FOUND' }); remaining.forEach((photo, index) => { photo.position = index; photo.isPrimary = index === 0; }); req.user.photos = remaining; res.json({ success: true, data: responseUser(req.user) }); });
+router.delete('/me/photos/:id', requireAuth, async (req, res) => {
+	const photo = req.user.photos.find((item) => item.id === req.params.id);
+	if (!photo) return res.status(404).json({ success: false, message: 'Photo not found.', code: 'NOT_FOUND' });
+	if (photo.publicId) {
+		try {
+			await deleteProfileImage(photo.publicId);
+		} catch (error) {
+			console.error('Profile photo deletion failed:', error);
+			return res.status(error.status || 502).json({ success: false, message: 'The photo could not be deleted. Please try again.', code: 'PHOTO_DELETE_FAILED' });
+		}
+	}
+	req.user.photos = req.user.photos.filter((item) => item.id !== req.params.id);
+	req.user.photos.forEach((item, index) => { item.position = index; item.isPrimary = index === 0; });
+	return res.json({ success: true, data: responseUser(req.user) });
+});
 router.get('/profiles/:id', requireAuth, (req, res) => { const profile = store.getPublicProfile(req.params.id, req.user); if (!profile) return res.status(404).json({ success: false, message: 'Profile not found.', code: 'NOT_FOUND' }); res.json({ success: true, data: profile }); });
 router.post('/verification/request', requireAuth, (req, res) => {
 	const parsed = z.object({ method: z.enum(['email', 'phone', 'identity-selfie']), consent: z.literal(true) }).safeParse(req.body);

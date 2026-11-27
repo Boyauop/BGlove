@@ -16,7 +16,10 @@ const env = {
   telebirrAppId: process.env.TELEBIRR_APP_ID || '',
   telebirrAppKey: process.env.TELEBIRR_APP_KEY || '',
   cardGatewaySecret: process.env.CARD_GATEWAY_SECRET || '',
-  cardGatewayWebhookSecret: process.env.CARD_GATEWAY_WEBHOOK_SECRET || ''
+  cardGatewayWebhookSecret: process.env.CARD_GATEWAY_WEBHOOK_SECRET || '',
+  cloudinaryCloudName: process.env.CLOUDINARY_CLOUD_NAME || '',
+  cloudinaryApiKey: process.env.CLOUDINARY_API_KEY || '',
+  cloudinaryApiSecret: process.env.CLOUDINARY_API_SECRET || ''
 };
 
 if (env.nodeEnv === 'production' && env.jwtSecret === 'development-only-change-me') {
