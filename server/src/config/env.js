@@ -23,4 +23,8 @@ if (env.nodeEnv === 'production' && env.jwtSecret === 'development-only-change-m
   throw new Error('JWT_SECRET must be configured in production');
 }
 
+if (env.nodeEnv === 'production') {
+  throw new Error('Production startup is disabled: the API currently uses in-memory storage. Configure and verify the PostgreSQL persistence adapter before deploying.');
+}
+
 export default env;

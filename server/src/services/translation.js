@@ -10,7 +10,16 @@ export async function translateText(text, targetLanguage) {
     body: JSON.stringify({ text, targetLanguage })
   });
   if (!response.ok) throw new Error('Translation provider request failed');
-  const payload = await response.json();
+  const body = await response.text();
+  if (!body.trim()) throw new Error(`Translation provider returned an empty response (HTTP ${response.status}).`);
+
+  let payload;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    throw new Error(`Translation provider returned invalid JSON (HTTP ${response.status}).`);
+  }
+
   if (typeof payload.translatedText !== 'string') throw new Error('Translation provider response is invalid');
   return { translated: true, text: payload.translatedText };
 }

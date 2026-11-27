@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import app from '../server/src/app.js';
 import { store } from '../server/src/store.js';
+import env from '../server/src/config/env.js';
 import { analyzeScamRisk } from '../server/src/services/riskSignals.js';
 
 async function start(t) {
@@ -25,6 +28,47 @@ test('profile assistance and scam risk are deterministic and honest', () => {
   assert.ok(risk.score >= 45);
   assert.equal(risk.notAutomatedModerationDecision, true);
   assert.ok(risk.reasons.length >= 2);
+});
+
+test('production startup fails closed while persistence is in-memory', () => {
+  const envModule = fileURLToPath(new URL('../server/src/config/env.js', import.meta.url));
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `import(${JSON.stringify(envModule)})`], {
+    encoding: 'utf8',
+    env: { ...process.env, NODE_ENV: 'production', JWT_SECRET: 'test-secret-not-for-production' }
+  });
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Production startup is disabled: the API currently uses in-memory storage/);
+});
+
+test('translation provider empty responses return a clear API error', async (t) => {
+  const baseUrl = await start(t);
+  const account = await register(baseUrl, 'Translation Tester');
+  const headers = { Authorization: `Bearer ${account.body.data.token}`, 'Content-Type': 'application/json' };
+  const originalFetch = globalThis.fetch;
+  const originalProviderUrl = env.translationProviderUrl;
+  const originalApiKey = env.translationApiKey;
+  env.translationProviderUrl = 'https://translation.example.test';
+  env.translationApiKey = 'test-key';
+  globalThis.fetch = (input, init) => String(input).startsWith(env.translationProviderUrl)
+    ? Promise.resolve(new Response('', { status: 200 }))
+    : originalFetch(input, init);
+
+  try {
+    const response = await fetch(`${baseUrl}/ai/translate`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: 'Hello', targetLanguage: 'am' })
+    });
+    assert.equal(response.status, 502);
+    const payload = await response.json();
+    assert.equal(payload.code, 'TRANSLATION_PROVIDER_ERROR');
+    assert.match(payload.message, /empty response \(HTTP 200\)/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    env.translationProviderUrl = originalProviderUrl;
+    env.translationApiKey = originalApiKey;
+  }
 });
 
 test('verification, translation provider boundary, and bank payments have real state', async (t) => {

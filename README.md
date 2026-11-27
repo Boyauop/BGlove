@@ -17,6 +17,8 @@ This repository contains a runnable first slice:
 
 The current server uses an in-memory repository for local development. It is isolated in `server/src/store.js`; PostgreSQL and Prisma should replace that repository before production deployment. Provider-backed media, push notifications, identity verification, payments, and a production moderation/admin workflow remain integration boundaries.
 
+**Production startup is intentionally blocked** while the API uses in-memory storage. Setting `DATABASE_URL` alone does not enable persistence: the API does not yet use Prisma/PostgreSQL. Do not deploy this server to production until a persistent repository, reviewed migrations, and backup/restore have been implemented and verified against a staging database.
+
 ## Requirements
 
 - Node.js 20+
